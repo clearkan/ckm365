@@ -1,0 +1,171 @@
+"""A light stand-in for `ckm365 serve` that runs the server in a fork server.
+
+    <venv>/bin/python -m ckm365.shim serve --preset mail,calendar --write ...
+
+Every Claude session starts its own server, about 55 MB each, most of it
+the MCP SDK. This client is standard library only (about 11 MB). It hands
+its stdin, stdout and stderr to a daemon that has everything imported
+once, and the daemon forks a child that runs the ordinary `serve` with
+this session's arguments, environment and working directory. Forked
+children share the daemon's memory, so a session costs about 20 MB.
+
+Each session still has its own server process, so its tier, token scopes
+and blocking tools are exactly as with `ckm365 serve` (CKM-dqgcdk).
+
+- The daemon is keyed by a fingerprint of the installed code (ckm365's
+  sources, uv.lock, the Python version): new code starts a new daemon and
+  the old one exits once its last session has ended. Running sessions are
+  never restarted.
+- If anything fails before the handoff, this process runs `serve` itself,
+  so the worst case is the old behaviour.
+- Run it with the venv's python directly, not `uv run`, or the uv wrapper
+  costs another process per session.
+"""
+
+import array
+import fcntl
+import hashlib
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+
+PACKAGE = Path(__file__).resolve().parent
+CONNECT_TIMEOUT = 15.0  # a cold daemon imports the SDK first
+
+
+def state_dir() -> Path:
+    """config.state_dir(), without importing config."""
+    base = Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")).expanduser()
+    path = base / "ckm365"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def fingerprint() -> str:
+    """What the daemon's preloaded code depends on: a change gets a new daemon."""
+    digest = hashlib.sha256(f"{__version__}\0{sys.version}\0{sys.executable}".encode())
+    for path in sorted(PACKAGE.rglob("*.py")):
+        stat = path.stat()
+        digest.update(f"{path.relative_to(PACKAGE)}\0{stat.st_size}\0{stat.st_mtime_ns}\0".encode())
+    lock = PACKAGE.parent.parent / "uv.lock"  # a source checkout's dependency pins
+    if lock.is_file():
+        digest.update(lock.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def paths() -> tuple[Path, Path]:
+    key = fingerprint()
+    base = state_dir()
+    return base / f"fork-{key}.sock", base / f"fork-{key}.lock"
+
+
+def _connect(sock_path: Path) -> socket.socket | None:
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        conn.connect(str(sock_path))
+        return conn
+    except OSError:
+        conn.close()
+        return None
+
+
+def _spawn(sock_path: Path, lock_path: Path) -> None:
+    subprocess.Popen(
+        [sys.executable, "-m", "ckm365.forkserver", str(sock_path), str(lock_path)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
+def connect() -> socket.socket:
+    """Reach the daemon for this code, starting it if nobody holds its lock."""
+    sock_path, lock_path = paths()
+    deadline = time.monotonic() + CONNECT_TIMEOUT
+    spawned = False
+    while time.monotonic() < deadline:
+        if conn := _connect(sock_path):
+            return conn
+        if not spawned:
+            with open(lock_path, "a") as lock:
+                try:  # free lock: no daemon alive, and no other shim starting one
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass  # a daemon (or a starting one) holds it: just wait
+                else:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    _spawn(sock_path, lock_path)
+                    spawned = True
+        time.sleep(0.1)
+    raise TimeoutError("fork server did not come up")
+
+
+def _recv_line(conn: socket.socket, buffer: bytearray) -> dict | None:
+    while b"\n" not in buffer:
+        chunk = conn.recv(4096)
+        if not chunk:
+            return None
+        buffer += chunk
+    line, _, rest = bytes(buffer).partition(b"\n")
+    buffer[:] = rest
+    return json.loads(line)
+
+
+def hand_off(argv: list[str]) -> int:
+    """Run serve in the fork server; return the child's exit status."""
+    conn = connect()
+    header = json.dumps({"argv": argv, "env": dict(os.environ),
+                         "cwd": os.getcwd()}).encode() + b"\n"
+    conn.sendmsg([header], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                             array.array("i", (0, 1, 2)).tobytes())])
+    buffer = bytearray()
+    started = _recv_line(conn, buffer)
+    if started is None:
+        # It may already have forked a child onto our pipes: serving here
+        # too could put two servers on one session, so give up instead.
+        print("ckm365: fork server hung up during the handoff", file=sys.stderr)
+        return 1
+    if "pid" not in started:
+        raise RuntimeError(started.get("error", "fork server refused"))
+    # The child has its own copies now. Drop ours, so the session's pipes
+    # close when the child exits, and our death cannot hold them open.
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    os.close(null)
+    done = _recv_line(conn, buffer)  # blocks until the child exits
+    return int(done["exit"]) if done and "exit" in done else 1
+
+
+def _serve_here(argv: list[str]) -> None:
+    from .server import main
+    main(argv)
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    if not argv or argv[0] != "serve":
+        _serve_here(argv)
+        return
+    # Default handlers: a SIGTERM from Claude Code ends this process, the
+    # socket closes, and the daemon stops the child.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_DFL)
+    try:
+        status = hand_off(argv)
+    except Exception as exc:  # noqa: BLE001 - any failure: serve as before
+        print(f"ckm365: fork server unavailable ({exc}); serving in-process",
+              file=sys.stderr)
+        _serve_here(argv)
+        return
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()

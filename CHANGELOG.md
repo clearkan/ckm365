@@ -5,6 +5,23 @@ All notable changes to ckm365 are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Fork server** (CKM-dqgcdk), opt-in: register
+  `<venv>/bin/python -m ckm365.shim serve ...` instead of
+  `uv run ckm365 serve ...`. A standard-library client hands the
+  session's stdio to one daemon per code version, which forks an ordinary
+  `serve` per session from a parent that has the MCP SDK and the tools
+  imported. Each session keeps its own process, tier, token scopes and
+  environment; the forked servers share memory. Measured with 10
+  sessions: 564 MB PSS as plain servers, 324 MB through the fork server.
+  - A session's server stops with its session: closing stdin ends it, a
+    killed client gets it SIGTERMed then SIGKILLed, and a dead daemon
+    takes its children with it (PR_SET_PDEATHSIG).
+  - Same user only (SO_PEERCRED), on a socket in the 0700 state
+    directory. One daemon per code fingerprint (sources, `uv.lock`,
+    Python), held by a lock; it exits after ten idle minutes.
+  - Any failure before the handoff serves in-process, as before.
+
 ## [2.16.0] — 2026-11-26
 
 ### Fixed

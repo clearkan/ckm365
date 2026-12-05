@@ -244,6 +244,29 @@ claude mcp add --scope user ckm365 \
   ckm365 serve --preset mail,calendar --write --enable-send
 ```
 
+### Many sessions on one machine: the fork server
+
+Every Claude session starts its own server, about 55 MB each plus the
+`uv run` wrapper. With many sessions open, register the light client
+instead. It hands each session to one shared daemon that has everything
+imported once and forks a server per session, so the forked servers
+share that memory. Each session still gets its own server process, with
+its own tier, token scopes and environment (CKM-dqgcdk):
+
+```sh
+claude mcp add --scope user ckm365 -- /path/to/ckm365/.venv/bin/python \
+  -m ckm365.shim serve --preset mail,calendar --write --enable-send
+```
+
+Measured with 10 sessions, tools listed: 564 MB PSS as plain servers,
+324 MB through the fork server (shims included), not counting the
+`uv run` wrappers this also drops. Call the venv's python directly as
+above: a `uv run` wrapper would bring back one extra process per session.
+The daemon is keyed by a fingerprint of the installed code, so after an
+update new sessions get a new daemon and the old one exits when its last
+session ends; nothing running is restarted. If the daemon cannot be
+reached, the client serves in-process exactly as `ckm365 serve` does.
+
 **See `docs/usage-modes.md`** for the concrete setups: multi-tenant operator
 with shared mailboxes, personal single-account use, and the planned
 headless/app-only mode. Joining a tenant that already runs ckm365?
