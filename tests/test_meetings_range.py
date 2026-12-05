@@ -117,14 +117,32 @@ def test_a_recurring_meeting_yields_only_the_parts_created_in_range(tmp_path):
     res = meetings.export_meeting_transcripts(ctx, str(tmp_path), *WEEK)
     weekly = _by_meeting(res)["MWeekly"]
     assert weekly["outcome"] == "exported"
-    # w3 is the series' third transcript, so it keeps part number 3
-    assert [(r["transcript_id"], r["part"]) for r in weekly["results"]] == [("w3", 3)]
-    stem = file_stem("Weekly sync", "2026-09-07T01:00:00Z", "MWeekly")
+    # w3 is named by its own day and is that day's only part (CKM-vqf0ts):
+    # not the series start date, and not a number counted over the series
+    assert [(r["transcript_id"], r["part"]) for r in weekly["results"]] == [("w3", 1)]
+    stem = file_stem("Weekly sync", "2026-11-02T01:05:00Z", "MWeekly")
     assert sorted(p.name for p in tmp_path.glob(f"{stem}*")) == [
-        f"{stem}-transcript-part3.md", f"{stem}-transcript-part3.vtt"]
+        f"{stem}-transcript-part1.md", f"{stem}-transcript-part1.vtt"]
+    assert not list(tmp_path.glob("20260907_*"))
     # only the in-range parts were downloaded
     content = [r.url.path for r in seen if r.url.path.endswith("/content")]
     assert not any("/w1/" in p or "/w2/" in p for p in content)
+
+
+def test_each_occurrence_of_a_series_gets_its_own_date(tmp_path):
+    """The live case (12 Nov): a series begun 17 Sep saved its third
+    occurrence as 20260917_..._part3. Each occurrence now has its own date,
+    and the record says part 1 of 1."""
+    ctx, _ = _ctx()
+    res = meetings.export_meeting_transcripts(ctx, str(tmp_path),
+                                              "2026-10-01", "2026-11-09")
+    weekly = _by_meeting(res)["MWeekly"]
+    assert [(r["transcript_id"], r["part"]) for r in weekly["results"]] == [
+        ("w1", 1), ("w2", 1), ("w3", 1)]
+    days = sorted(r["md"][:8] for r in weekly["results"])
+    assert days == ["20261019", "20261026", "20261102"]
+    record = (tmp_path / weekly["results"][2]["md"]).read_text(encoding="utf-8")
+    assert "part 1 of 1" in record
 
 
 def test_each_meeting_reports_an_outcome_and_one_failure_stops_nothing(tmp_path):

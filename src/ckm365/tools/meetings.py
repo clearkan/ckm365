@@ -188,8 +188,11 @@ def export_transcript(ctx: Ctx, dest_dir: str, join_url: str, *,
 
     Each part becomes a verbatim UTF-8 .vtt and an Open Knowledge Format
     .md record with speaker turns, timings and provenance (ids, creation
-    time, VTT hash and size). Names are a meeting date, subject slug and
-    stable id token followed by -transcript-part<N>.vtt or .md.
+    time, VTT hash and size). Names are the date the transcript was
+    created (UTC, so a morning meeting east of UTC may carry the day
+    before), subject slug and stable id token, then -transcript-part<N>
+    numbered within that date, then .vtt or .md. A recurring meeting's
+    occurrences therefore get one date each.
     Returns filenames and outcomes, never transcript content.
 
     Reruns leave existing files alone; a complete pair is `already` and
@@ -232,18 +235,29 @@ def _export_parts(g: Graph, dest: Path, meeting: dict,
                   ) -> tuple[int, list[dict]]:
     """Write a meeting's transcript parts; return (part count, results).
 
-    Parts are numbered over ALL the meeting's transcripts, so a part keeps
-    its number and file name whether or not a window selects it. window
-    (UTC, end exclusive) limits which parts are written and reported.
+    A recurring meeting is ONE online meeting whose transcript list is
+    the whole series, so each transcript is named by the UTC date it was
+    created, and parts are numbered within that date over ALL the
+    meeting's transcripts: a part keeps its number and file name whether
+    or not a window selects it (CKM-vqf0ts; before, every part took the
+    series start date and a number counted over the series). window (UTC,
+    end exclusive) limits which parts are written and reported.
     """
     meeting_id = meeting["id"]
     transcripts = pull(g, Transcript, f"{_meeting_path(meeting_id)}/transcripts",
                        params={}, top=100)
     transcripts.sort(key=lambda transcript: transcript.created or "")
     parts = len(transcripts)
-    stem = file_stem(meeting.get("subject"), meeting.get("startDateTime"), meeting_id)
+    by_day: dict[str, int] = {}
+    numbered = []
+    for transcript in transcripts:
+        day = transcript.created or meeting.get("startDateTime") or ""
+        by_day[day[:10]] = by_day.get(day[:10], 0) + 1
+        numbered.append((day, by_day[day[:10]], transcript))
     results = []
-    for part, transcript in enumerate(transcripts, 1):
+    for day, part, transcript in numbered:
+        of = by_day[day[:10]]
+        stem = file_stem(meeting.get("subject"), day, meeting_id)
         if window and not (window[0] <= _utc(transcript.created or "")
                            < window[1]):
             continue
@@ -259,7 +273,7 @@ def _export_parts(g: Graph, dest: Path, meeting: dict,
                     continue
                 target = write_target(str(target), None)
                 data = (vtt.encode("utf-8") if target.suffix == ".vtt" else
-                        _transcript_record(vtt, meeting, transcript, part, parts))
+                        _transcript_record(vtt, meeting, transcript, part, of))
                 write_atomic(target, lambda pending: pending.write_bytes(data))
             outcome = "written"
         results.append({"part": part, "transcript_id": transcript.id,
@@ -291,8 +305,9 @@ def export_meeting_transcripts(ctx: Ctx, dest_dir: str, start: str, end: str, *,
     ONLY TRANSCRIPTS CREATED IN THE RANGE are written. This matters for
     recurring meetings: every occurrence shares one join URL and one
     online meeting, so the meeting's transcript list holds the whole
-    series' history. Part numbers count over that whole list, so a part
-    keeps the same file name whichever range fetched it.
+    series' history. Each part is named by the day it was created and
+    numbered within that day over the whole list, so a part keeps the
+    same file name whichever range fetched it.
 
     One meeting failing never stops the rest. Each meeting reports an
     outcome: `exported` (with its files), `no-transcripts` in the range

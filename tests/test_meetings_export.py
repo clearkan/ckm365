@@ -228,7 +228,8 @@ def test_meeting_without_subject_still_gets_a_stable_name(tmp_path):
     bare = {"id": "MSoMeeting2", "startDateTime": "2026-10-03T10:00:00Z"}
     ctx, _ = _ctx(meetings_found=(bare,))
     meetings.export_transcript(ctx, str(tmp_path), JOIN)
-    assert (tmp_path / (file_stem(None, bare["startDateTime"], bare["id"])
+    # named by the transcript's own creation date (CKM-vqf0ts)
+    assert (tmp_path / (file_stem(None, "2026-10-02", bare["id"])
                         + "-transcript-part1.vtt")).exists()
 
 

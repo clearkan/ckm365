@@ -5,6 +5,22 @@ All notable changes to ckm365 are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Transcript files of a recurring meeting carry each occurrence's own
+  date** (CKM-vqf0ts). A recurring meeting is one online meeting whose
+  transcript list is the whole series, and every part was named by the
+  series start date with a number counted over the series: the 12 Nov
+  occurrence of a series begun 17 Sep was saved as
+  `20260917_<slug>_<token>-transcript-part3`, its record saying "part 3
+  of 3". Each part is now named by the UTC date it was created and
+  numbered within that date (`part1`, "part 1 of 1"). Applies to
+  `export_transcript` and `export_meeting_transcripts`.
+  - Files already exported under the old names are not renamed or
+    deleted; a rerun into the same folder writes the new names beside
+    them.
+  - The date is UTC, as in every other exporter, so a morning meeting
+    east of UTC (Melbourne, Singapore) is dated the day before.
+
 ## [2.16.0] — 2026-11-26
 
 ### Fixed
