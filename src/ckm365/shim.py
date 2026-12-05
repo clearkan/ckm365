@@ -26,6 +26,7 @@ import array
 import fcntl
 import hashlib
 import json
+import shutil
 import os
 import signal
 import socket
@@ -37,7 +38,7 @@ from pathlib import Path
 from . import __version__
 
 PACKAGE = Path(__file__).resolve().parent
-CONNECT_TIMEOUT = 15.0  # a cold daemon imports the SDK first
+CONNECT_TIMEOUT = 10.0  # a cold daemon imports the SDK first (about 1 s)
 
 
 def state_dir() -> Path:
@@ -77,22 +78,33 @@ def _connect(sock_path: Path) -> socket.socket | None:
         return None
 
 
-def _spawn(sock_path: Path, lock_path: Path) -> None:
-    subprocess.Popen(
-        [sys.executable, "-m", "ckm365.forkserver", str(sock_path), str(lock_path)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+def _spawn(sock_path: Path, lock_path: Path) -> subprocess.Popen:
+    """Start the daemon in its OWN systemd scope where there is one.
+
+    Each Claude session runs in its own scope (cgroup); a daemon left in
+    the first session's would be killed when that session is retired, and
+    every other session's server with it. -P and a neutral cwd keep the
+    first session's project directory off the daemon's sys.path."""
+    command = [sys.executable, "-P", "-m", "ckm365.forkserver",
+               str(sock_path), str(lock_path)]
+    if shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
+        command = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                   f"--unit=ckm365-forkserver-{os.getpid()}", *command]
+    return subprocess.Popen(command, cwd=sock_path.parent,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True,
+                            close_fds=True)
 
 
 def connect() -> socket.socket:
     """Reach the daemon for this code, starting it if nobody holds its lock."""
     sock_path, lock_path = paths()
     deadline = time.monotonic() + CONNECT_TIMEOUT
-    spawned = False
+    daemon: subprocess.Popen | None = None
     while time.monotonic() < deadline:
         if conn := _connect(sock_path):
             return conn
-        if not spawned:
+        if daemon is None:
             with open(lock_path, "a") as lock:
                 try:  # free lock: no daemon alive, and no other shim starting one
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -100,8 +112,9 @@ def connect() -> socket.socket:
                     pass  # a daemon (or a starting one) holds it: just wait
                 else:
                     fcntl.flock(lock, fcntl.LOCK_UN)
-                    _spawn(sock_path, lock_path)
-                    spawned = True
+                    daemon = _spawn(sock_path, lock_path)
+        elif daemon.poll() not in (None, 0):
+            raise RuntimeError("fork server failed to start")  # don't wait it out
         time.sleep(0.1)
     raise TimeoutError("fork server did not come up")
 
@@ -117,22 +130,34 @@ def _recv_line(conn: socket.socket, buffer: bytearray) -> dict | None:
     return json.loads(line)
 
 
+class Refused(Exception):
+    """The daemon turned us away before taking our fds: serve in-process."""
+
+
 def hand_off(argv: list[str]) -> int:
-    """Run serve in the fork server; return the child's exit status."""
+    """Run serve in the fork server and return its exit status.
+
+    Two steps. The request goes first; only after the daemon answers
+    "ready" do our stdin, stdout and stderr follow. Any refusal or hang-up
+    before that raises Refused, and serving in-process is then safe,
+    because no server can have been forked onto our pipes."""
     conn = connect()
-    header = json.dumps({"argv": argv, "env": dict(os.environ),
-                         "cwd": os.getcwd()}).encode() + b"\n"
-    conn.sendmsg([header], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
-                             array.array("i", (0, 1, 2)).tobytes())])
     buffer = bytearray()
+    conn.sendall(json.dumps({"argv": argv, "env": dict(os.environ),
+                             "cwd": os.getcwd()}).encode() + b"\n")
+    ready = _recv_line(conn, buffer)
+    if not ready or not ready.get("ready"):
+        raise Refused((ready or {}).get("error", "fork server hung up"))
+    conn.sendmsg([b"F"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                           array.array("i", (0, 1, 2)).tobytes())])
     started = _recv_line(conn, buffer)
     if started is None:
         # It may already have forked a child onto our pipes: serving here
         # too could put two servers on one session, so give up instead.
         print("ckm365: fork server hung up during the handoff", file=sys.stderr)
         return 1
-    if "pid" not in started:
-        raise RuntimeError(started.get("error", "fork server refused"))
+    if "pid" not in started:  # refused after the fds: it closed its copies
+        raise Refused(started.get("error", "fork server refused"))
     # The child has its own copies now. Drop ours, so the session's pipes
     # close when the child exits, and our death cannot hold them open.
     null = os.open(os.devnull, os.O_RDWR)

@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 
 IDLE_EXIT = 600       # seconds with no children before the daemon exits
+HANDOFF_TIMEOUT = 2  # seconds a client gets for each step of the handoff
 KILL_GRACE = 5        # seconds between SIGTERM and SIGKILL for an orphaned child
 MAX_HEADER = 1 << 20  # the environment rides in the header
 PR_SET_PDEATHSIG = 1
@@ -61,38 +62,49 @@ def _preload() -> None:
     gc.freeze()  # keep the collector from writing to shared pages
 
 
-def _recv_request(conn: socket.socket) -> tuple[dict, list[int]]:
-    """Read the shim's header line and its three fds."""
-    fds = array.array("i")
+class HandoffError(Exception):
+    """A client the daemon turns away: told why, then disconnected."""
+
+
+def _read_header(conn: socket.socket) -> dict:
+    """Step 1: the client's request, one JSON line, no fds yet."""
     data = bytearray()
     while b"\n" not in data:
-        msg, ancdata, _, _ = conn.recvmsg(65536, socket.CMSG_SPACE(3 * fds.itemsize))
-        for level, kind, payload in ancdata:
-            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
-                fds.frombytes(payload[:len(payload) - len(payload) % fds.itemsize])
-        if not msg:
-            break
-        data += msg
+        chunk = conn.recv(65536)
+        if not chunk:
+            raise HandoffError("client hung up")
+        data += chunk
         if len(data) > MAX_HEADER:
-            break
-    received = list(fds)
+            raise HandoffError("request too large")
     try:
-        if len(received) != 3 or b"\n" not in data:
-            raise ValueError("bad handoff")
         request = json.loads(data.partition(b"\n")[0])
-        if not (isinstance(request.get("argv"), list)
-                and all(isinstance(a, str) for a in request["argv"])
-                and request["argv"][:1] == ["serve"]
-                and isinstance(request.get("env"), dict)
-                and all(isinstance(k, str) and isinstance(v, str)
-                        for k, v in request["env"].items())
-                and isinstance(request.get("cwd"), str)):
-            raise ValueError("bad handoff")
-    except ValueError:
+    except ValueError as exc:
+        raise HandoffError("request is not JSON") from exc
+    if not (isinstance(request, dict)
+            and isinstance(request.get("argv"), list)
+            and all(isinstance(a, str) for a in request["argv"])
+            and request["argv"][:1] == ["serve"]
+            and isinstance(request.get("env"), dict)
+            and all(isinstance(k, str) and isinstance(v, str)
+                    for k, v in request["env"].items())
+            and isinstance(request.get("cwd"), str)):
+        raise HandoffError("malformed request")
+    return request
+
+
+def _read_fds(conn: socket.socket) -> list[int]:
+    """Step 2, after the daemon said ready: one byte carrying fds 0, 1, 2."""
+    fds = array.array("i")
+    msg, ancdata, flags, _ = conn.recvmsg(1, socket.CMSG_SPACE(4 * fds.itemsize))
+    for level, kind, payload in ancdata:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(payload[:len(payload) - len(payload) % fds.itemsize])
+    received = list(fds)
+    if len(received) != 3 or not msg or flags & socket.MSG_CTRUNC:
         for fd in received:
             os.close(fd)
-        raise
-    return request, received
+        raise HandoffError("expected exactly three fds")
+    return received
 
 
 def _run_child(request: dict, fds: list[int], daemon: int) -> None:
@@ -177,27 +189,33 @@ def serve(sock_path: Path, lock_path: Path) -> None:
     idle_since = time.monotonic()
 
     def accept() -> None:
-        conn, _ = listener.accept()
-        conn.setblocking(True)
-        conn.settimeout(10)
         try:
-            pid, uid, gid = struct.unpack(
-                "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                      struct.calcsize("3i")))
-            if uid != os.getuid():
-                raise PermissionError("peer is another user")
-            request, fds = _recv_request(conn)
-        except (OSError, ValueError):
-            conn.close()
+            conn, _ = listener.accept()
+        except OSError:  # ECONNABORTED, EAGAIN: nothing to do
             return
-        if threading.active_count() != 1:
+        fds: list[int] = []
+        try:
+            conn.setblocking(True)
+            conn.settimeout(HANDOFF_TIMEOUT)
+            _, uid, _ = struct.unpack(
+                "iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                       struct.calcsize("iII")))
+            if uid != os.getuid():
+                raise HandoffError("peer is another user")
+            request = _read_header(conn)
+            if threading.active_count() != 1:
+                raise HandoffError("fork server has threads; refusing to fork")
+            _send(conn, {"ready": True})
+            fds = _read_fds(conn)
+            daemon = os.getpid()
+            child = os.fork()
+        except Exception as exc:  # noqa: BLE001 - nothing may kill the daemon
             for fd in fds:
                 os.close(fd)
-            _send(conn, {"error": "fork server has threads; refusing to fork"})
+            # Before the fds arrived, the client can safely serve itself.
+            _send(conn, {"error": str(exc) or type(exc).__name__})
             conn.close()
             return
-        daemon = os.getpid()
-        child = os.fork()
         if child == 0:
             _run_child(request, fds, daemon)
         for fd in fds:
@@ -208,7 +226,9 @@ def serve(sock_path: Path, lock_path: Path) -> None:
         by_conn[conn] = child
         selector.register(conn, selectors.EVENT_READ)
 
-    while True:
+    def tick() -> bool:
+        """One pass of the loop; True when the daemon should exit."""
+        nonlocal idle_since
         for key, _ in selector.select(timeout=1.0):
             if key.fileobj is listener:
                 accept()
@@ -216,7 +236,7 @@ def serve(sock_path: Path, lock_path: Path) -> None:
             conn = key.fileobj
             try:
                 gone = conn.recv(4096) == b""
-            except OSError:
+            except (OSError, ValueError):
                 gone = True
             if gone:  # the shim is gone: its session has ended
                 selector.unregister(conn)
@@ -260,7 +280,24 @@ def serve(sock_path: Path, lock_path: Path) -> None:
                     sock_path.unlink()
             except OSError:
                 pass
-            return
+            # clients already queued get an answer, so they serve themselves
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    break
+                _send(conn, {"error": "fork server is exiting"})
+                conn.close()
+            listener.close()
+            return True
+        return False
+
+    while True:
+        try:
+            if tick():
+                return
+        except Exception:  # noqa: BLE001 - a dead daemon takes every session's server with it
+            time.sleep(1)
 
 
 if __name__ == "__main__":

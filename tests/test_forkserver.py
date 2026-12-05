@@ -189,3 +189,70 @@ def test_any_failure_before_the_handoff_serves_in_process(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["shim", "serve", "--preset", "mail"])
     shim.main()
     assert served == [["serve", "--preset", "mail"]]
+
+
+# --- review fixes: nothing a client does may take the daemon down ---------------
+
+def _raw(tmp_path, payload, wait=0.0):
+    """Connect to the running daemon and send raw bytes; return its reply."""
+    import socket
+    sock = next((tmp_path / "state" / "ckm365").glob("fork-*.sock"))
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.connect(str(sock))
+    conn.sendall(payload)
+    time.sleep(wait)
+    conn.settimeout(10)
+    reply = conn.recv(4096)
+    conn.close()
+    return reply
+
+
+@pytest.mark.parametrize("payload", [b"[]\n", b"not json\n", b'{"argv": 1}\n',
+                                     b'{"argv": ["rm"], "env": {}, "cwd": "/"}\n'])
+def test_a_malformed_request_is_refused_and_the_daemon_lives_on(env, tmp_path, payload):
+    first = _shim(env)
+    try:
+        _handshake(first)
+        daemon, _ = _tree(tmp_path / "state")
+        assert b"error" in _raw(tmp_path, payload)
+        os.kill(daemon, 0)  # still alive
+        second = _shim(env)  # and still serving
+        assert _handshake(second)["result"]["serverInfo"]["name"] == "ckm365"
+        second.stdin.close()
+        second.wait(timeout=10)
+    finally:
+        first.stdin.close()
+        first.wait(timeout=10)
+
+
+def test_a_stalled_client_is_dropped_and_others_are_served(env, tmp_path):
+    first = _shim(env)
+    try:
+        _handshake(first)
+        assert b"error" in _raw(tmp_path, b'{"argv": ["serve"', wait=3)
+        second = _shim(env)
+        assert _handshake(second)["result"]["serverInfo"]["name"] == "ckm365"
+        second.stdin.close()
+        second.wait(timeout=10)
+    finally:
+        first.stdin.close()
+        first.wait(timeout=10)
+
+
+@pytest.mark.skipif(not os.environ.get("XDG_RUNTIME_DIR")
+                    or subprocess.run(["systemctl", "--user", "is-system-running"],
+                                      capture_output=True).returncode not in (0, 1),
+                    reason="no systemd user manager")
+def test_the_daemon_lives_outside_the_first_sessions_cgroup(env, tmp_path):
+    """Each Claude session runs in its own scope; retiring the first one
+    must not take the daemon (and every other session's server) along."""
+    proc = _shim(env)
+    try:
+        _handshake(proc)
+        daemon, _ = _tree(tmp_path / "state")
+        ours = Path(f"/proc/{proc.pid}/cgroup").read_text()
+        theirs = Path(f"/proc/{daemon}/cgroup").read_text()
+        assert theirs != ours and "ckm365-forkserver" in theirs
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
