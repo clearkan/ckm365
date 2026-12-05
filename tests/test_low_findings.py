@@ -38,11 +38,12 @@ class FakeAuth:
         return MAILBOX
 
 
-def _ctx(tmp_path, handler, *, exclusions=True):
+def _ctx(tmp_path, handler, *, exclusions=True, scope=None):
     kw = {}
     if exclusions:
         path = tmp_path / "exclusions.toml"
-        path.write_text(f'[[entries]]\naddress = "{OPTED}"\n')
+        path.write_text(f'[[entries]]\naddress = "{OPTED}"\n'
+                        + (f'scope = "{scope}"\n' if scope else ""))
         kw["exclusions_file"] = str(path)
     ctx = Ctx(profiles={"tenant-a": Profile(
         name="tenant-a", tenant_id="t1", client_id="c1",
@@ -212,3 +213,32 @@ def test_good_tenant_ids_load(tenant):
 def test_tenant_ids_that_could_reshape_the_authority_are_refused(tenant):
     with pytest.raises(ConfigError, match="tenant_id"):
         Profile(name="p", tenant_id=tenant, client_id="c")
+
+
+# --- review follow-ups ----------------------------------------------------------
+
+def test_renaming_an_event_does_not_dodge_a_subject_scoped_entry(tmp_path):
+    event = {"id": "e1", "subject": "Project Falcon review", "attendees": [
+        {"emailAddress": {"address": OPTED}}]}
+    handler, seen = _recorder(event)
+    ctx = _ctx(tmp_path, handler, scope="falcon")
+    with pytest.raises(ValueError, match="exclusion list"):
+        calendar.update_event(ctx, "e1", subject="Review")
+    assert _writes(seen) == []
+
+
+@pytest.mark.parametrize("html", ['<div ID="ckm365-body-start"></div>',
+                                  "<div id=ckm365-body-start></div>",
+                                  '<div id = "ckm365-body-end"></div>'])
+def test_fence_ids_are_caught_in_any_spelling(html):
+    from ckm365.tools.mail.common import unfenced
+    with pytest.raises(ValueError, match="compose markers"):
+        unfenced(html, "body_html")
+
+
+def test_exclusions_file_refusal_names_the_attach_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("CKM365_ATTACH_ROOT", str(tmp_path / "root"))
+    (tmp_path / "root").mkdir()
+    ctx = _ctx(tmp_path, lambda r: httpx.Response(500), exclusions=False)
+    with pytest.raises(ValueError, match="CKM365_ATTACH_ROOT"):
+        mail.check_recipients(ctx, [OK], exclusions_file=str(tmp_path / "x.toml"))

@@ -66,7 +66,7 @@ def confine(path: Path, what: str, root: Path | None = None) -> Path:
     if path == profiles.resolve() or path.is_relative_to(profiles.parent.resolve()):
         raise ValueError(f"{what} is in the profiles directory; refusing to touch it")
     if not path.is_relative_to(root):
-        kind = "attachment" if what == "attachment" else "download"
+        kind = "attachment" if what in ("attachment", "exclusions_file") else "download"
         env = "CKM365_ATTACH_ROOT" if kind == "attachment" else "CKM365_DOWNLOAD_ROOT"
         fix = ("copy the file under it first" if kind == "attachment"
                else "choose a path under it")
@@ -112,7 +112,8 @@ def write_atomic(dest: Path, produce) -> int:
     its own debris. Returns whatever `produce` reports it wrote.
 
     The .part name carries a random token, so an existing `<name>.part`
-    (someone's file, or another writer's) is never overwritten or deleted."""
+    (someone's file, or another writer's) is never overwritten or deleted.
+    A hard kill can leave a `<name>.<hex>.part`; delete it by hand."""
     part = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.part")
     try:
         written = produce(part)

@@ -192,11 +192,16 @@ def fenced_region(content: str, mark: str) -> tuple[int, int] | None:
     return None if end < 0 else (start + len(opener), end)
 
 
+# Any spelling of an id attribute naming one of ours: case, spaces and
+# quotes vary, and a lenient parser reads them all the same.
+_OUR_ID_RE = re.compile(r"""\bid\s*=\s*["']?\s*ckm365-""", re.IGNORECASE)
+
+
 def unfenced(html: str | None, name: str, *, quote_marks: bool = True) -> str:
     """Refuse caller HTML that carries our own markers (and, unless
     quote_marks=False, the markers Graph seeds at the top of a quote)."""
     value = html or ""
-    if 'id="ckm365-' in value or "id='ckm365-" in value:
+    if _OUR_ID_RE.search(value):
         raise ValueError(
             f"{name} must not contain ckm365's compose markers "
             '(id="ckm365-..."): they fence the region revise_draft '

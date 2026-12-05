@@ -149,11 +149,11 @@ def update_event(ctx: Ctx, event_id: str, *, subject: str | None = None,
     current = g.get(path, params={"$select": "id,subject,attendees"})
     if current.get("attendees"):
         ctx.require_send(account)  # updates re-notify attendees (security review)
-        _refuse_excluded(ctx, account,
-                         [((a.get("emailAddress") or {}).get("address") or "")
-                          for a in current["attendees"]],
-                         subject if subject is not None else current.get("subject"),
-                         "update")
+        attendees = [((a.get("emailAddress") or {}).get("address") or "")
+                     for a in current["attendees"]]
+        # a subject-scoped entry must not be dodged by renaming the event
+        for scope_subject in {current.get("subject"), subject} - {None}:
+            _refuse_excluded(ctx, account, attendees, scope_subject, "update")
     patch: dict = {}
     if subject is not None:
         patch["subject"] = subject
