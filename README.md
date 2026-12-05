@@ -267,6 +267,10 @@ update new sessions get a new daemon and the old one exits when its last
 session ends; nothing running is restarted. If the daemon cannot be
 reached, the client serves in-process exactly as `ckm365 serve` does.
 
+`scripts/register-fork-server.sh` converts an existing user-scope
+registration in place, keeping its environment (`--dry-run` shows the
+result first; `--presets` and `--root` change those on the way).
+
 **See `docs/usage-modes.md`** for the concrete setups: multi-tenant operator
 with shared mailboxes, personal single-account use, and the planned
 headless/app-only mode. Joining a tenant that already runs ckm365?
