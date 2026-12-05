@@ -69,11 +69,21 @@ session; everything else worth knowing is one hop from here.
    release (`git tag -a vX.Y.Z -m "..."`), and push commit AND tags to
    `origin main` — downstream consumers (ClearKan) pin to these tags.
 
-## The CKM board (seanwy's tracker, since 2026-11-10)
+## This checkout is production
 
-Besides `board/` (the repo's own issues), this project's agent keeps the
-"CKM board", a Claude Doc that seanwy reads instead of chat; its link is
-in the Registry tab of his tracker. Format and protocol are omni's
+Every Claude session on the main machine starts its ckm365 server from
+`main` in the primary checkout, so whatever is checked out there goes
+live in the next session that starts. Never switch branches in it, and
+merge into `main` only as a release seanwy has approved. Develop in a
+separate worktree (`git worktree add ../ckm365-dev <branch>`). Where work
+stands right now: `docs/handover/STATE.md`.
+
+## The CKM slate (seanwy's tracker, since 2026-11-10)
+
+Besides `board/` (the repo's own OIF issues; "board" now means only
+that), this project's agent keeps the "CKM slate" (called "CKM board"
+until 6 Dec), a Claude Doc that seanwy reads instead of chat; its link is
+in the Registry tab of his slate. Format and protocol are omni's
 `skills/tracker/SKILL.md`. In short: anything waiting on seanwy goes in
 "Your next steps" with the exact next step and a Context (Walk and talk,
 At PC, ...); tick items the moment they are done; and whenever a P1 or
