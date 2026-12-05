@@ -10,6 +10,7 @@ an existing file is never overwritten, and a failure leaves nothing behind.
 """
 
 import os
+import secrets
 from pathlib import Path
 
 from ... import config
@@ -108,8 +109,11 @@ def write_target(dest_path: str, dir_name: str | None) -> Path:
 def write_atomic(dest: Path, produce) -> int:
     """Run `produce` against a .part file and rename it into place, so a
     failure part-way leaves nothing behind and a retry is not blocked by
-    its own debris. Returns whatever `produce` reports it wrote."""
-    part = dest.with_name(dest.name + ".part")
+    its own debris. Returns whatever `produce` reports it wrote.
+
+    The .part name carries a random token, so an existing `<name>.part`
+    (someone's file, or another writer's) is never overwritten or deleted."""
+    part = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.part")
     try:
         written = produce(part)
         part.replace(dest)

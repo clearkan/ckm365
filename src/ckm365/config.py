@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _FORBIDDEN_TENANTS = {"common", "organizations", "consumers"}
+# A tenant GUID or a domain: it is spliced into the authority URL, so only
+# letters, digits, dots and dashes get through (no slash, "..", query).
+_TENANT_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]|\.(?!\.))*")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _PROFILE_KEYS = {"tenant_id", "client_id", "auth", "default_mailbox",
                  "description", "allow_send", "timezone", "signature_html",
@@ -64,6 +67,10 @@ class Profile:
                 f"profile {self.name!r}: tenant_id must be a specific tenant, "
                 f"never {'/'.join(sorted(_FORBIDDEN_TENANTS))}"
             )
+        if len(self.tenant_id) > 253 or not _TENANT_RE.fullmatch(self.tenant_id):
+            raise ConfigError(
+                f"profile {self.name!r}: tenant_id must be a tenant GUID or "
+                "a domain name (<name>.onmicrosoft.com)")
         if not self.client_id:
             raise ConfigError(f"profile {self.name!r}: client_id is required")
         if self.auth not in AUTH_MODES:

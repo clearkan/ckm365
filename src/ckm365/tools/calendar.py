@@ -5,6 +5,22 @@ import re
 from ..graph import encode_segment as _seg, mailbox_path as _path
 from ..models import Event, EventSummary
 from .context import Ctx, pull
+from .mail.exclusions import check as _check, for_profile as _exclusions
+
+
+def _refuse_excluded(ctx: Ctx, account: str | None, addresses: list[str],
+                     subject: str | None, what: str) -> None:
+    """An invitation or a response is outbound mail, so the exclusion list
+    applies as it does to send_draft. There is no override here: to invite
+    someone on the list, change the list."""
+    entries = _exclusions(ctx, account)
+    if not entries or not addresses:
+        return
+    excluded = [w.address for w in _check(entries, [(a, "") for a in addresses], subject)
+                if w.action == "exclude"]
+    if excluded:
+        raise ValueError(f"{what} refused because of the exclusion list: "
+                         + ", ".join(dict.fromkeys(excluded)))
 
 _TZ_RE = re.compile(r"[A-Za-z0-9_+/ -]{1,64}")
 
@@ -62,10 +78,12 @@ def create_event(ctx: Ctx, *, subject: str, start: str, end: str,
     Graph saves the event, so attendee-bearing creates are send-tier and
     additionally require --enable-send. online_meeting=True asks Graph to
     provision a Teams meeting (join link in join_url; the organizer mailbox
-    must be Teams-enabled)."""
+    must be Teams-enabled). An attendee on the profile's exclusion list
+    (action "exclude") refuses the create; there is no override."""
     ctx.require_write()
     if attendees:
         ctx.require_send(account)  # invitations are outbound mail (security review)
+        _refuse_excluded(ctx, account, attendees, subject, "invitation")
     g, mb = ctx.target(account, mailbox)
     payload: dict = {"subject": subject, "start": _when(start, timezone),
                      "end": _when(end, timezone)}
@@ -92,13 +110,21 @@ def respond_event(ctx: Ctx, event_id: str, response: str, *,
                   mailbox: str | None = None) -> dict:
     """Respond to a meeting invitation: response is 'accept', 'tentative',
     or 'decline'. send_response=True notifies the organizer (requires
-    --enable-send); send_response=False only updates this calendar."""
+    --enable-send); send_response=False only updates this calendar. A sent
+    response to an organiser on the exclusion list is refused."""
     if response not in _RESPONSES:
         raise ValueError(f"response must be one of {sorted(_RESPONSES)}")
     ctx.require_write()
     if send_response:
         ctx.require_send(account)  # the response is outbound mail to the organizer
     g, mb = ctx.target(account, mailbox)
+    if send_response and _exclusions(ctx, account):
+        event = g.get(_path(mb, f"events/{_seg(event_id, 'event_id')}"),
+                      params={"$select": "id,subject,organizer"})
+        organizer = ((event.get("organizer") or {}).get("emailAddress") or {}
+                     ).get("address")
+        _refuse_excluded(ctx, account, [organizer] if organizer else [],
+                         event.get("subject"), "response")
     payload: dict = {"sendResponse": send_response}
     if comment:
         payload["comment"] = comment
@@ -115,12 +141,19 @@ def update_event(ctx: Ctx, event_id: str, *, subject: str | None = None,
                  mailbox: str | None = None) -> Event:
     """Update fields on an existing event (organizer copy). Updating an
     event that has attendees re-notifies them, so that case is send-tier
-    and additionally requires --enable-send."""
+    and additionally requires --enable-send, and is refused when an
+    attendee is on the exclusion list."""
     ctx.require_write()
     g, mb = ctx.target(account, mailbox)
     path = _path(mb, f"events/{_seg(event_id, 'event_id')}")
-    if g.get(path, params={"$select": "id,attendees"}).get("attendees"):
+    current = g.get(path, params={"$select": "id,subject,attendees"})
+    if current.get("attendees"):
         ctx.require_send(account)  # updates re-notify attendees (security review)
+        _refuse_excluded(ctx, account,
+                         [((a.get("emailAddress") or {}).get("address") or "")
+                          for a in current["attendees"]],
+                         subject if subject is not None else current.get("subject"),
+                         "update")
     patch: dict = {}
     if subject is not None:
         patch["subject"] = subject

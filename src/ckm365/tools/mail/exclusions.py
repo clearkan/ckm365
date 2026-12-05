@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ...models import RecipientWarning
 from ..context import Ctx
+from .disk import attach_root, confine
 
 
 def load(path: str) -> list[dict]:
@@ -87,9 +88,14 @@ def check_recipients(ctx: Ctx, addresses: list[str], *, subject: str | None = No
     Optional scope is a case-insensitive subject substring; notes is free text.
     Optional since/until are ISO date strings; entries expire after until.
 
-    exclusions_file replaces the profile's list for this call. Draft tools
-    warn; send refuses exclude matches unless explicitly overridden.
+    exclusions_file replaces the profile's list for this call. It must sit
+    inside the attachment root (CKM365_ATTACH_ROOT, default
+    ~/.local/share/ckm365), so this tool cannot probe other paths. Draft
+    tools warn; send refuses exclude matches unless explicitly overridden.
     """
+    if exclusions_file is not None:
+        exclusions_file = str(confine(Path(exclusions_file), "exclusions_file",
+                                      root=attach_root()))
     entries = (load(exclusions_file) if exclusions_file is not None
                else for_profile(ctx, account))
     return check(entries or [], [(address, "") for address in addresses], subject)

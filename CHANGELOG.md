@@ -5,6 +5,25 @@ All notable changes to ckm365 are documented here. Format follows
 
 ## [Unreleased]
 
+### Security
+The six low findings from the 7 Nov review (CKM-nwmdn9):
+- **Calendar writes honour the exclusion list.** `create_event` with
+  attendees, `update_event` on an event with attendees and
+  `respond_event` with `send_response` all send mail, but skipped the
+  list. An `exclude` match now refuses them. There is no override: to
+  invite someone on the list, change the list.
+- **`update_draft` refuses ckm365's fence ids in `body_html`,** so a
+  flattened body cannot carry a forged fence for `revise_draft`. A pasted
+  quote is still allowed there.
+- **`export_message` no longer logs the matched record's file name,**
+  which holds a subject slug.
+- **Atomic writes use a random `.part` name,** so an existing
+  `<name>.part` is never overwritten or deleted.
+- **`check_recipients(exclusions_file=)` must point inside the
+  attachment root,** so it cannot be used to probe other paths.
+- **`tenant_id` may hold only letters, digits, dots and dashes** (a GUID
+  or a domain), because it is part of the sign-in URL.
+
 ## [2.16.0] — 2026-11-26
 
 ### Fixed

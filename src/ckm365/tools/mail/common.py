@@ -192,8 +192,9 @@ def fenced_region(content: str, mark: str) -> tuple[int, int] | None:
     return None if end < 0 else (start + len(opener), end)
 
 
-def unfenced(html: str | None, name: str) -> str:
-    """Refuse caller HTML that carries our own markers."""
+def unfenced(html: str | None, name: str, *, quote_marks: bool = True) -> str:
+    """Refuse caller HTML that carries our own markers (and, unless
+    quote_marks=False, the markers Graph seeds at the top of a quote)."""
     value = html or ""
     if 'id="ckm365-' in value or "id='ckm365-" in value:
         raise ValueError(
@@ -201,7 +202,7 @@ def unfenced(html: str | None, name: str) -> str:
             '(id="ckm365-..."): they fence the region revise_draft '
             "rewrites, and a forged one would make that region ambiguous")
     lowered = value.lower().replace("'", '"')
-    if any(mark in lowered for mark in SEED_MARKS):
+    if quote_marks and any(mark in lowered for mark in SEED_MARKS):
         raise ValueError(
             f"{name} must not contain the markers Graph puts at the top of "
             "a quoted reply (divRplyFwdMsg, appendonsend, "

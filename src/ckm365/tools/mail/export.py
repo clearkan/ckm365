@@ -399,7 +399,7 @@ def export_message(ctx: Ctx, message_id: str, dest_path: str, *,
     # landed answers "already exported" rather than "refusing to overwrite".
     if folder and imid and (hit := _already_exported(folder, imid)):
         log.info("tool=export_message mailbox=%r message_id=%r "
-                 "already_exported=%r", mb, message_id, hit.name)
+                 "already_exported=1", mb, message_id)  # the name holds a subject slug
         return {"already_exported": str(hit), "internet_message_id": imid}
     dest = write_target(dest_path, None)
     count: int | None = None

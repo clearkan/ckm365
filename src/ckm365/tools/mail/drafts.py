@@ -194,7 +194,9 @@ def update_draft(ctx: Ctx, message_id: str, *, subject: str | None = None,
     if subject is not None:
         patch["subject"] = subject
     if body_html is not None:
-        patch["body"] = _body(body_html)
+        # Our fence ids are refused so a flattened body cannot carry a
+        # forged fence for revise_draft; a pasted quote stays allowed.
+        patch["body"] = _body(unfenced(body_html, "body_html", quote_marks=False))
     for key, value in (("toRecipients", to), ("ccRecipients", cc),
                        ("bccRecipients", bcc)):
         if value is not None:
