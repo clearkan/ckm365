@@ -223,3 +223,19 @@ def test_registered_read_tier_in_the_meetings_preset_only():
     assert meetings.export_meeting_transcripts in tools_for(["meetings"])
     assert meetings.export_meeting_transcripts not in tools_for(
         ["all"], write=True, send=True)
+
+
+def test_a_folder_exported_under_the_old_names_is_not_downloaded_again(tmp_path):
+    """Review fix: before CKM-vqf0ts every part carried the series start
+    date. A rerun must recognise those files by transcript id."""
+    old_stem = file_stem("Weekly sync", "2026-09-07T01:00:00Z", "MWeekly")
+    (tmp_path / f"{old_stem}-transcript-part3.vtt").write_text("WEBVTT\n")
+    (tmp_path / f"{old_stem}-transcript-part3.md").write_text(
+        '---\ntype: "Transcript"\ntranscript_id: "w3"\n---\n\n# Weekly sync\n')
+    ctx, seen = _ctx()
+    res = meetings.export_meeting_transcripts(ctx, str(tmp_path), *WEEK)
+    [w3] = _by_meeting(res)["MWeekly"]["results"]
+    assert w3["outcome"] == "already"
+    assert w3["md"] == f"{old_stem}-transcript-part3.md"
+    assert not any("/w3/" in r.url.path for r in seen)
+    assert not list(tmp_path.glob("20261102_*"))

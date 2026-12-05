@@ -15,9 +15,11 @@ All notable changes to ckm365 are documented here. Format follows
   of 3". Each part is now named by the UTC date it was created and
   numbered within that date (`part1`, "part 1 of 1"). Applies to
   `export_transcript` and `export_meeting_transcripts`.
-  - Files already exported under the old names are not renamed or
-    deleted; a rerun into the same folder writes the new names beside
-    them.
+  - Files already exported under the old names are not renamed, and a
+    rerun recognises them by transcript id, so nothing is downloaded or
+    saved twice.
+  - A meeting's transcript list is read up to 1,000 parts (was 100,
+    which a daily meeting reaches in about five months).
   - The date is UTC, as in every other exporter, so a morning meeting
     east of UTC (Melbourne, Singapore) is dated the day before.
 

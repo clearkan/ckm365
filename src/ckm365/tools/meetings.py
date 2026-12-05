@@ -35,6 +35,7 @@ lengths and ids only.
 """
 
 import hashlib
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -245,7 +246,7 @@ def _export_parts(g: Graph, dest: Path, meeting: dict,
     """
     meeting_id = meeting["id"]
     transcripts = pull(g, Transcript, f"{_meeting_path(meeting_id)}/transcripts",
-                       params={}, top=100)
+                       params={}, top=_MAX_TRANSCRIPTS)
     transcripts.sort(key=lambda transcript: transcript.created or "")
     parts = len(transcripts)
     by_day: dict[str, int] = {}
@@ -254,6 +255,7 @@ def _export_parts(g: Graph, dest: Path, meeting: dict,
         day = transcript.created or meeting.get("startDateTime") or ""
         by_day[day[:10]] = by_day.get(day[:10], 0) + 1
         numbered.append((day, by_day[day[:10]], transcript))
+    existing = _existing_records(dest, meeting_id)
     results = []
     for day, part, transcript in numbered:
         of = by_day[day[:10]]
@@ -263,6 +265,8 @@ def _export_parts(g: Graph, dest: Path, meeting: dict,
             continue
         vtt_path = dest / f"{stem}-transcript-part{part}.vtt"
         md_path = dest / f"{stem}-transcript-part{part}.md"
+        if (old := existing.get(transcript.id)) and old.with_suffix(".vtt").exists():
+            md_path, vtt_path = old, old.with_suffix(".vtt")  # saved under another name
         outcome = "already"
         if not (vtt_path.exists() and md_path.exists()):
             path = (f"{_meeting_path(meeting_id)}/transcripts/"
@@ -280,6 +284,31 @@ def _export_parts(g: Graph, dest: Path, meeting: dict,
                         "created": transcript.created, "vtt": vtt_path.name,
                         "md": md_path.name, "outcome": outcome})
     return parts, results
+
+
+_MAX_TRANSCRIPTS = 1000  # a daily meeting reaches 100 in five months
+
+
+def _existing_records(dest: Path, meeting_id: str) -> dict[str, Path]:
+    """transcript_id -> an existing .md record of this meeting in dest.
+
+    Lets a rerun recognise a part saved under an earlier naming scheme
+    (before CKM-vqf0ts every part carried the series start date) rather
+    than download it again under the new name."""
+    token = file_stem(None, None, meeting_id).rsplit("_", 1)[1]
+    found = {}
+    for record in dest.glob(f"*_{token}-transcript-part*.md"):
+        try:
+            with record.open(encoding="utf-8") as stream:
+                for number, line in enumerate(stream):
+                    if line.startswith("transcript_id:"):
+                        found[json.loads(line.split(":", 1)[1])] = record
+                        break
+                    if number and line.rstrip("\n") == "---":  # end of front matter
+                        break
+        except (OSError, ValueError):
+            continue
+    return found
 
 
 def _utc(value: str) -> datetime:
