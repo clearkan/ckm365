@@ -65,9 +65,9 @@ Consumers, in order:
 - **Mailbox targeting:** every mail and calendar tool takes an optional
   `mailbox`. It defaults to the signed-in user in delegated mode and is
   required in app-only mode. Graph path shape: `/users/{mailbox}/...`.
-- **Client tenants** where the operator is a guest or non-admin member
-  cannot use the admin-consent path; see the publisher-verification issue
-  on the board.
+- **Client tenants** control app registration and user consent. If the
+  operator cannot self-consent, a tenant admin can
+  [grant delegated consent for the named user](single-user-consent.md).
 
 ## Mail semantics
 

@@ -2,10 +2,11 @@
 
 Quickstart for someone joining a tenant where ckm365 is already set up
 (personal capacity, **your own mailbox only** — Mode 2 in
-`docs/usage-modes.md`). No admin steps: the tenant's app registration is
-already admin-consented tenant-wide, so any user in the tenant can log in
-with the same ids. Every address below is a placeholder — substitute your
-own.
+`docs/usage-modes.md`). This quickstart assumes the app already has
+delegated consent that covers your account. For a new registration or a
+grant limited to your account, follow the
+[single-user consent guide](single-user-consent.md) first. Substitute
+your own values for the placeholders below.
 
 ## Prerequisites
 
@@ -91,12 +92,13 @@ allow_send = false
 A capped profile refuses every send-tier operation (`send_draft`,
 attendee-bearing event writes, meeting responses) with a profile-level
 error, and its logins/token refreshes never request the `Mail.Send`
-scopes, so the token cache never holds send-consented tokens.
+scopes. Entra may return scopes it granted previously, so the profile
+cap also blocks delivery at the tool level.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `AADSTS65001` (consent) at login | The app registration is not admin-consented in this tenant, or you have the wrong `client_id` | Confirm the ids with the operator; the operator re-runs `scripts/create-app-registration.sh` to verify/grant consent |
+| `AADSTS65001` or **Need admin approval** | The requested scopes lack consent for this account, or the profile points to the wrong app | Confirm the app and tenant IDs and have the operator check the actual grant against the [requested scopes](single-user-consent.md#match-the-grant-to-the-client) |
 | `NeedsLogin: profile 'tenant-a' needs a login` | No (or expired) cached login for the profile | `uv run ckm365 login tenant-a` |
 | `multiple cached accounts for profile 'tenant-a'` | Two identities ended up in one profile cache (e.g. someone else signed in on your OS account) | `uv run ckm365 logout tenant-a && uv run ckm365 login tenant-a` |

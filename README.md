@@ -248,6 +248,8 @@ claude mcp add --scope user ckm365 \
 with shared mailboxes, personal single-account use, and the planned
 headless/app-only mode. Joining a tenant that already runs ckm365?
 **`docs/onboarding.md`** is the five-step quickstart.
+For a grant limited to one account, see
+[Delegated consent for one Microsoft 365 user](docs/single-user-consent.md).
 
 ## Layout
 
